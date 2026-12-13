@@ -1,6 +1,6 @@
-# MP3-Player & Boombox (`Minecraft 26.2` · Fabric · `v1.3.5`)
+# MP3-Player & Boombox (`Minecraft 26.2` · Fabric · `v1.4.0`)
 
-![Version 1.3.5](https://img.shields.io/badge/Version-1.3.5-a855f7?style=flat-square)
+![Version 1.4.0](https://img.shields.io/badge/Version-1.4.0-a855f7?style=flat-square)
 ![Minecraft 26.2](https://img.shields.io/badge/Minecraft-26.2-2ea44f?style=flat-square)
 ![Mod Loader](https://img.shields.io/badge/Loader-Fabric%20%E2%89%A50.20.1-dbd0b4?style=flat-square)
 ![Java 25](https://img.shields.io/badge/Java-25%2B-ed8b00?style=flat-square)
@@ -14,7 +14,10 @@ Ein moderner **Ingame-Multiformat-Musikplayer & platzierbare 3D-Boombox** für *
 
 ## Features
 
-- **YouTube Music Integration (`YTM`-Tab, Neu in `v1.3.5`):**
+- **Realistische 3D-Wanddämpfung, Tür-Beugung & Material-Akustik (Neu in `v1.4.0`):**
+  - **Hybrid OpenAL Soft EFX + `-24 dB/Okt.` 4-Stufen-Biquad-DSP:** Jede 3D-Boombox, jeder verlinkte Lautsprecher und der 3D-Handlautsprecher berechnet in Echtzeit Wanddurchdringung und Schallbeugung um offene Türen/Fenster (inkl. exakter `VoxelShape`-Erkennung für offene vs. geschlossene Türen, Falltüren, Glasscheiben, Stufen sowie bündig in Wände eingelassene Lautsprecher).
+  - **Physikalisch inspirierte Material-Klangfarbe:** Verschiedene Baumaterialien verändern den gedämpften Klang hörbar unterschiedlich — **Wolle** wirkt wie schalltoter Studio-Akustikschaum (gedämpfte Mitten, `0 %` Nachhall, ab ~3 Blöcken nahezu schalldicht), **Holz & Holztüren** schwingen warm-hohl bei `~255 Hz` mit, **Stein / Ziegel / Deepslate** schlucken Gesang komplett und lassen tiefen `92 Hz` Club-Subbass durch das Mauerwerk wummern, **Glasfenster** schneiden Tiefbass ab und betonen `~1,2 kHz` Fensterglas-Resonanz, **Metall** erzeugt eine charakteristische `740 Hz` Blech-Resonanz, und **Unterwasser** aktiviert einen tiefen `255 Hz` Tauchfilter.
+- **YouTube Music Integration (`YTM`-Tab, `v1.3.5`):**
   - **YouTube Music Account- & Mediathek-Verknüpfung (`http://127.0.0.1:8889/ytmusic`):** Zweisprachiges Browser-Portal (Deutsch & Englisch) sowie direkte Ingame-Verknüpfung per YouTube `@Handle` / Kanal-Link, Playlist-Links (`music.youtube.com/playlist?list=...`, `browse/VL...`, `browse/MPREb_...`, `OLAK5uy_...`) oder optionalem Browser-Session-Sync (`Firefox`, `Edge`, `Chrome`, `Brave`, `Opera`, `Vivaldi`) zum automatischen Importieren aller in deiner Mediathek gespeicherten Playlists (auch von anderen Erstellern) sowie deiner **„Mag ich"-Songs (`LM`)**.
   - **Vollständige Playlists & Live-Suche im Spiel (`+ / Suche`):** Lädt komplette YouTube Music Playlists ohne 100-Song-Limit und erlaubt die direkte Live-Suche nach jedem beliebigen Song oder Künstler über die obere Leiste, mit 1:1 Video-ID-Auflösung für Kopfhörer, 3D-Boombox und Lautsprecher-Netzwerke (`[+]`-Queue).
 - **Spotify-Account-Verknüpfung & Playlist-Wiedergabe (`Spot`-Tab, `v1.3.4` / `v1.3.5`):**
@@ -58,8 +61,8 @@ Ein moderner **Ingame-Multiformat-Musikplayer & platzierbare 3D-Boombox** für *
 - **Java:** `25+`
 
 ### Einrichtung
-1. Lege die gebaute `mp3player-1.3.5.jar` zusammen mit der **Fabric API (`26.2`)** in den `mods`-Ordner deiner Minecraft-Instanz (z. B. in der Modrinth App).
-   > **Hinweis für Essential World Hosting & Server:** Für den **3D-Lautsprecher**, die **Boombox** und **verlinkte Lautsprecher** müssen alle Mitspieler (bzw. der Fabric-Server) `mp3player-1.3.5.jar` installiert haben. Deine Freunde benötigen deine Musikdateien **nicht** auf ihrem PC — die Musik wird live in Echtzeit als Opus-Stream übertragen!
+1. Lege die gebaute `mp3player-1.4.0.jar` zusammen mit der **Fabric API (`26.2`)** in den `mods`-Ordner deiner Minecraft-Instanz (z. B. in der Modrinth App).
+   > **Hinweis für Essential World Hosting & Server:** Für den **3D-Lautsprecher**, die **Boombox** und **verlinkte Lautsprecher** müssen alle Mitspieler (bzw. der Fabric-Server) `mp3player-1.4.0.jar` installiert haben. Deine Freunde benötigen deine Musikdateien **nicht** auf ihrem PC — die Musik wird live in Echtzeit als Opus-Stream übertragen!
 2. **Eigene Audiodateien hinzufügen (3 Möglichkeiten):**
    - **Ingame-Button:** MP3-Player oder Boombox öffnen → Klick auf **„Ordner"** *(öffnet automatisch `<minecraft-instanz>/mp3s/` im Explorer)*.
    - **Drag & Drop:** Ziehe `.mp3`, `.m4a`, `.opus`, `.wav`, `.flac` oder `.ogg` Dateien (oder ganze Musikordner) aus Windows direkt in das geöffnete Player-GUI in Minecraft.
@@ -174,7 +177,7 @@ Vorausgesetzt wird ein installiertes **JDK 25**:
 .\gradlew.bat build
 ```
 
-Die fertige Mod-JAR liegt anschließend unter `build/libs/mp3player-1.3.5.jar`.
+Die fertige Mod-JAR liegt anschließend unter `build/libs/mp3player-1.4.0.jar`.
 
 ---
 

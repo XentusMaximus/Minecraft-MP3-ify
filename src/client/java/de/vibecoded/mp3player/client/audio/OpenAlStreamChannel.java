@@ -7,18 +7,28 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
 import org.lwjgl.openal.AL10;
 import org.lwjgl.openal.AL11;
 import org.lwjgl.openal.ALC10;
+import org.lwjgl.openal.EXTEfx;
 
 /**
- * Manages a single streaming OpenAL source and reusable buffer pool.
- * Must only be invoked from the Minecraft Client Main Thread.
+ * Manages a single streaming OpenAL source, reusable buffer pool, and real-time
+ * 3D wall-occlusion &amp; material-acoustics engine (combining zero-latency OpenAL Soft EFX
+ * direct/reverb filtering with a 4th-order -24 dB/oct material-resonant Biquad DSP cascade).
+ *
+ * <p>Must only be invoked from the Minecraft Client Main Thread.
  */
 public final class OpenAlStreamChannel implements AutoCloseable {
 	private static final int AL_SOURCE_DISTANCE_MODEL = 0xD000;
-	private static final int MAX_QUEUED_BUFFERS = 10; // ~0.83s smooth OpenAL buffer window
+	private static final int MAX_QUEUED_BUFFERS = 5; // ~0.42s responsive & underrun-safe OpenAL window
+	private static final float TICK_SMOOTH_ATTACK = 0.42f;
+	private static final float TICK_SMOOTH_RELEASE = 0.30f;
+	private static final AtomicInteger PHASE_COUNTER = new AtomicInteger();
 
 	public static final float DEFAULT_REF_DISTANCE = 4.0f;
 	public static final float DEFAULT_MAX_DISTANCE = 54.0f;
@@ -27,6 +37,7 @@ public final class OpenAlStreamChannel implements AutoCloseable {
 	public static final float SPEAKER_REF_DISTANCE = 18.0f;
 	public static final float SPEAKER_MAX_DISTANCE = 76.0f;
 
+	private long sourceContextHandle = 0L;
 	private int sourceId = 0;
 	private boolean positional3D;
 	private final float refDistance;
@@ -34,6 +45,23 @@ public final class OpenAlStreamChannel implements AutoCloseable {
 	private float posX;
 	private float posY;
 	private float posZ;
+	private BlockPos emitterBlockPos;
+
+	// OpenAL EFX handles & smoothed 3D wall occlusion state
+	private long efxContextHandle = 0L;
+	private int directFilterId = 0;
+	private int sendFilterId = 0;
+	private final int tickPhase = PHASE_COUNTER.getAndIncrement() & 1;
+	private int tickCounter = 0;
+	private boolean occlusionInitialized = false;
+	private WallOcclusionState targetOcclusion = WallOcclusionState.CLEAR_AIR;
+	private float smoothedOcclusionGain = 1.0f;
+	private float smoothedDirectLf = 1.0f;
+	private float smoothedDirectHf = 1.0f;
+	private float smoothedReverbSend = 0.0f;
+	private int activeReverbChamber = OpenAlEfxManager.CHAMBER_NONE;
+	private float lastBaseGain = 1.0f;
+	private final WallAcousticDspFilter wallDspFilter = new WallAcousticDspFilter();
 
 	private final Deque<Integer> freeBuffers = new ArrayDeque<>();
 	private final List<Integer> allBuffers = new ArrayList<>();
@@ -67,8 +95,14 @@ public final class OpenAlStreamChannel implements AutoCloseable {
 	public void setPositional3D(boolean positional3D) {
 		if (this.positional3D != positional3D) {
 			this.positional3D = positional3D;
-			if (sourceId != 0) {
+			if (!positional3D) {
+				resetOcclusionToClear();
+			} else {
+				occlusionInitialized = false;
+			}
+			if (sourceId != 0 && ALC10.alcGetCurrentContext() == sourceContextHandle) {
 				applySpatialMode();
+				applyCurrentGainAndEfx();
 			}
 		}
 	}
@@ -77,15 +111,93 @@ public final class OpenAlStreamChannel implements AutoCloseable {
 		this.posX = (float) x;
 		this.posY = (float) y;
 		this.posZ = (float) z;
-		if (sourceId != 0 && positional3D) {
+		if (sourceId != 0 && positional3D && ALC10.alcGetCurrentContext() == sourceContextHandle) {
 			AL10.alSource3f(sourceId, AL10.AL_POSITION, posX, posY, posZ);
 		}
 	}
 
-	public void updateGainNow(float effectiveGain) {
-		if (!closed && sourceId != 0 && ALC10.alcGetCurrentContext() != 0L) {
-			AL10.alSourcef(sourceId, AL10.AL_GAIN, Math.max(0.0f, Math.min(1.0f, effectiveGain)));
+	public void setEmitterBlockPos(BlockPos emitterBlockPos) {
+		this.emitterBlockPos = emitterBlockPos != null ? emitterBlockPos.immutable() : null;
+	}
+
+	/**
+	 * Updates 3D raycast wall occlusion and material-specific filtering for this source.
+	 * On the very first invocation for a 3D source, snaps immediately to the analyzed wall
+	 * state so newly started behind-wall sources never leak an un-muffled initial transient.
+	 */
+	public void updateWallAcoustics(Minecraft client) {
+		if (closed || !positional3D || client == null || client.level == null) {
+			return;
 		}
+
+		tickCounter++;
+		if (!occlusionInitialized || ((tickCounter & 1) == tickPhase)) {
+			targetOcclusion = WallOcclusionAnalyzer.analyze(client, posX, posY, posZ, emitterBlockPos);
+			wallDspFilter.setTargetState(targetOcclusion);
+		}
+
+		if (!occlusionInitialized) {
+			smoothedOcclusionGain = targetOcclusion.gainMultiplier();
+			smoothedDirectLf = targetOcclusion.directGainLf();
+			smoothedDirectHf = targetOcclusion.directGainHf();
+			smoothedReverbSend = targetOcclusion.reverbSendGain();
+			activeReverbChamber = targetOcclusion.reverbChamber();
+			wallDspFilter.snapToTarget();
+			occlusionInitialized = true;
+		} else {
+			float gainAlpha = (targetOcclusion.gainMultiplier() < smoothedOcclusionGain)
+					? TICK_SMOOTH_ATTACK
+					: TICK_SMOOTH_RELEASE;
+			smoothedOcclusionGain = lerp(smoothedOcclusionGain, targetOcclusion.gainMultiplier(), gainAlpha);
+			smoothedDirectLf = lerp(smoothedDirectLf, targetOcclusion.directGainLf(), TICK_SMOOTH_ATTACK);
+			smoothedDirectHf = lerp(smoothedDirectHf, targetOcclusion.directGainHf(), TICK_SMOOTH_ATTACK);
+
+			if (targetOcclusion.reverbChamber() == activeReverbChamber
+					|| targetOcclusion.reverbChamber() == OpenAlEfxManager.CHAMBER_NONE) {
+				smoothedReverbSend = lerp(smoothedReverbSend, targetOcclusion.reverbSendGain(), TICK_SMOOTH_RELEASE);
+				if (smoothedReverbSend < 0.005f) {
+					activeReverbChamber = targetOcclusion.reverbChamber();
+				}
+			} else if (activeReverbChamber == OpenAlEfxManager.CHAMBER_NONE || smoothedReverbSend < 0.015f) {
+				activeReverbChamber = targetOcclusion.reverbChamber();
+				smoothedReverbSend = lerp(smoothedReverbSend, targetOcclusion.reverbSendGain(), TICK_SMOOTH_RELEASE);
+			} else {
+				// Smoothly cross-fade down previous material chamber before switching chamber slot
+				smoothedReverbSend = lerp(smoothedReverbSend, 0.0f, 0.50f);
+			}
+		}
+
+		if (sourceId != 0 && ALC10.alcGetCurrentContext() == sourceContextHandle) {
+			applyCurrentGainAndEfx();
+		}
+	}
+
+	private void resetOcclusionToClear() {
+		targetOcclusion = WallOcclusionState.CLEAR_AIR;
+		smoothedOcclusionGain = 1.0f;
+		smoothedDirectLf = 1.0f;
+		smoothedDirectHf = 1.0f;
+		smoothedReverbSend = 0.0f;
+		activeReverbChamber = OpenAlEfxManager.CHAMBER_NONE;
+		occlusionInitialized = false;
+		wallDspFilter.setTargetState(WallOcclusionState.CLEAR_AIR);
+		wallDspFilter.snapToTarget();
+		wallDspFilter.resetHistory();
+	}
+
+	public void updateGainNow(float effectiveGain) {
+		this.lastBaseGain = effectiveGain;
+		if (!closed && sourceId != 0 && ALC10.alcGetCurrentContext() == sourceContextHandle) {
+			AL10.alSourcef(sourceId, AL10.AL_GAIN, computeFinalSourceGain(effectiveGain));
+		}
+	}
+
+	private float computeFinalSourceGain(float baseGain) {
+		float g = positional3D ? (baseGain * smoothedOcclusionGain) : baseGain;
+		if (Float.isNaN(g)) {
+			return 0.0f;
+		}
+		return Math.max(0.0f, Math.min(1.0f, g));
 	}
 
 	public boolean pump(Queue<PcmChunk> pcmQueue, boolean paused, float effectiveGain, int minPrebufferChunks) {
@@ -95,7 +207,7 @@ public final class OpenAlStreamChannel implements AutoCloseable {
 	/**
 	 * Unqueues finished buffers, queues newly decoded PCM buffers, invokes optional tap listener
 	 * (used to feed 3D Opus network streaming in 1:1 lockstep with OpenAL playback),
-	 * updates gain/pause state, and returns true when playback has completely finished.
+	 * updates gain/EFX/pause state, and returns true when playback has completely finished.
 	 */
 	public boolean pump(
 			Queue<PcmChunk> pcmQueue,
@@ -104,25 +216,23 @@ public final class OpenAlStreamChannel implements AutoCloseable {
 			int minPrebufferChunks,
 			Consumer<PcmChunk> onChunkQueued
 	) {
-		if (closed || ALC10.alcGetCurrentContext() == 0L) {
+		long currentCtx = ALC10.alcGetCurrentContext();
+		if (closed || currentCtx == 0L) {
 			return false;
 		}
+		handleContextChangeIfNeeded(currentCtx);
+		this.lastBaseGain = effectiveGain;
 
 		if (sourceId == 0) {
 			if (pcmQueue.isEmpty()) {
 				return false;
 			}
-			sourceId = AL10.alGenSources();
-			if (AL10.alGetError() != AL10.AL_NO_ERROR || sourceId == 0) {
-				sourceId = 0;
+			if (!initializeOpenAlSource(currentCtx)) {
 				return false;
 			}
-			AL10.alSourcef(sourceId, AL10.AL_PITCH, 1.0f);
-			AL10.alSourcei(sourceId, AL10.AL_LOOPING, AL10.AL_FALSE);
-			applySpatialMode();
 		}
 
-		AL10.alSourcef(sourceId, AL10.AL_GAIN, Math.max(0.0f, Math.min(1.0f, effectiveGain)));
+		applyCurrentGainAndEfx();
 
 		// 1. Reclaim finished OpenAL buffers
 		reclaimProcessedBuffers(paused);
@@ -177,9 +287,13 @@ public final class OpenAlStreamChannel implements AutoCloseable {
 			boolean paused,
 			float effectiveGain
 	) {
-		if (closed || master == null || master.closed || ALC10.alcGetCurrentContext() == 0L) {
+		long currentCtx = ALC10.alcGetCurrentContext();
+		if (closed || master == null || master.closed || currentCtx == 0L) {
 			return;
 		}
+		handleContextChangeIfNeeded(currentCtx);
+		this.lastBaseGain = effectiveGain;
+
 		if (master.sourceId == 0 || master.queuedChunks.isEmpty()) {
 			return;
 		}
@@ -190,7 +304,7 @@ public final class OpenAlStreamChannel implements AutoCloseable {
 			return;
 		}
 
-		AL10.alSourcef(sourceId, AL10.AL_GAIN, Math.max(0.0f, Math.min(1.0f, effectiveGain)));
+		applyCurrentGainAndEfx();
 
 		// 1. Reclaim finished OpenAL buffers on this speaker
 		reclaimProcessedBuffers(paused);
@@ -236,23 +350,21 @@ public final class OpenAlStreamChannel implements AutoCloseable {
 	}
 
 	/**
-	 * Clones the master channel's currently queued OpenAL buffers and snaps the playback
-	 * cursor to the master's exact sample offset.
+	 * Clones the master channel's currently queued OpenAL buffers (applying this speaker's own
+	 * local 3D wall-material DSP filter!) and snaps the playback cursor to the master's exact sample offset.
 	 */
 	public void syncFromMaster(OpenAlStreamChannel master, boolean paused, float effectiveGain) {
-		if (closed || master == null || master.closed || master.sourceId == 0 || ALC10.alcGetCurrentContext() == 0L) {
+		long currentCtx = ALC10.alcGetCurrentContext();
+		if (closed || master == null || master.closed || master.sourceId == 0 || currentCtx == 0L) {
 			return;
 		}
+		handleContextChangeIfNeeded(currentCtx);
+		this.lastBaseGain = effectiveGain;
 
 		if (sourceId == 0) {
-			sourceId = AL10.alGenSources();
-			if (AL10.alGetError() != AL10.AL_NO_ERROR || sourceId == 0) {
-				sourceId = 0;
+			if (!initializeOpenAlSource(currentCtx)) {
 				return;
 			}
-			AL10.alSourcef(sourceId, AL10.AL_PITCH, 1.0f);
-			AL10.alSourcei(sourceId, AL10.AL_LOOPING, AL10.AL_FALSE);
-			applySpatialMode();
 		} else {
 			AL10.alSourceStop(sourceId);
 			int queued = AL10.alGetSourcei(sourceId, AL10.AL_BUFFERS_QUEUED);
@@ -266,9 +378,10 @@ public final class OpenAlStreamChannel implements AutoCloseable {
 			queuedMeta.clear();
 			queuedChunks.clear();
 			queuedFramesCount = 0L;
+			wallDspFilter.resetHistory();
 		}
 
-		AL10.alSourcef(sourceId, AL10.AL_GAIN, Math.max(0.0f, Math.min(1.0f, effectiveGain)));
+		applyCurrentGainAndEfx();
 
 		this.completedFrames = master.completedFrames;
 		this.lastSampleRate = master.lastSampleRate;
@@ -296,6 +409,86 @@ public final class OpenAlStreamChannel implements AutoCloseable {
 			int postPlayMasterOffset = master.currentSampleOffset();
 			int postClamped = (int) Math.max(0L, Math.min(Math.max(0L, queuedFramesCount - 1L), postPlayMasterOffset));
 			AL10.alSourcei(sourceId, AL11.AL_SAMPLE_OFFSET, postClamped);
+		}
+	}
+
+	private boolean initializeOpenAlSource(long currentCtx) {
+		AL10.alGetError();
+		sourceId = AL10.alGenSources();
+		if (AL10.alGetError() != AL10.AL_NO_ERROR || sourceId == 0) {
+			sourceId = 0;
+			return false;
+		}
+		this.sourceContextHandle = currentCtx;
+		AL10.alSourcef(sourceId, AL10.AL_PITCH, 1.0f);
+		AL10.alSourcei(sourceId, AL10.AL_LOOPING, AL10.AL_FALSE);
+		applySpatialMode();
+		ensureEfxFilters(currentCtx);
+		return true;
+	}
+
+	private void handleContextChangeIfNeeded(long currentCtx) {
+		if (sourceContextHandle != 0L && sourceContextHandle != currentCtx) {
+			// OpenAL context was recreated (e.g. Audio Device or Directional Audio HRTF changed in Sound Options)
+			sourceContextHandle = 0L;
+			sourceId = 0;
+			efxContextHandle = 0L;
+			directFilterId = 0;
+			sendFilterId = 0;
+			freeBuffers.clear();
+			allBuffers.clear();
+			queuedMeta.clear();
+			completedFrames += queuedFramesCount;
+			queuedChunks.clear();
+			queuedFramesCount = 0L;
+			wallDspFilter.resetHistory();
+		}
+	}
+
+	private void ensureEfxFilters(long currentCtx) {
+		if (!positional3D) {
+			return;
+		}
+		long readyCtx = OpenAlEfxManager.currentContextIfEfxReady();
+		if (readyCtx == 0L || readyCtx != currentCtx) {
+			return;
+		}
+		if (efxContextHandle != readyCtx) {
+			efxContextHandle = readyCtx;
+			directFilterId = 0;
+			sendFilterId = 0;
+		}
+		if (directFilterId == 0) {
+			directFilterId = OpenAlEfxManager.createBandpassFilter();
+		}
+		if (sendFilterId == 0) {
+			sendFilterId = OpenAlEfxManager.createBandpassFilter();
+		}
+	}
+
+	private void applyCurrentGainAndEfx() {
+		if (sourceId == 0) {
+			return;
+		}
+		AL10.alSourcef(sourceId, AL10.AL_GAIN, computeFinalSourceGain(lastBaseGain));
+		long currentCtx = ALC10.alcGetCurrentContext();
+		if (positional3D) {
+			ensureEfxFilters(currentCtx);
+			if (directFilterId != 0) {
+				OpenAlEfxManager.applySourceFilters(
+						sourceId,
+						directFilterId,
+						sendFilterId,
+						smoothedDirectLf,
+						smoothedDirectHf,
+						activeReverbChamber,
+						smoothedReverbSend
+				);
+			}
+		} else if (efxContextHandle != 0L && efxContextHandle == currentCtx) {
+			AL10.alSourcei(sourceId, EXTEfx.AL_DIRECT_FILTER, EXTEfx.AL_FILTER_NULL);
+			AL11.alSource3i(sourceId, EXTEfx.AL_AUXILIARY_SEND_FILTER, EXTEfx.AL_EFFECTSLOT_NULL, 0, EXTEfx.AL_FILTER_NULL);
+			AL10.alGetError();
 		}
 	}
 
@@ -328,9 +521,13 @@ public final class OpenAlStreamChannel implements AutoCloseable {
 				? AL10.AL_FORMAT_STEREO16
 				: AL10.AL_FORMAT_MONO16;
 
-		short[] dataToUpload = (chunk.channels() == 2 && positional3D)
-				? chunk.monoSamples()
-				: chunk.samples();
+		short[] dataToUpload;
+		if (positional3D) {
+			short[] cleanMono = chunk.monoSamples();
+			dataToUpload = wallDspFilter.filterMono(cleanMono, chunk.sampleRate());
+		} else {
+			dataToUpload = chunk.samples();
+		}
 
 		AL10.alBufferData(bufId, alFormat, dataToUpload, chunk.sampleRate());
 		if (AL10.alGetError() == AL10.AL_NO_ERROR) {
@@ -366,7 +563,7 @@ public final class OpenAlStreamChannel implements AutoCloseable {
 	}
 
 	public int currentSampleOffset() {
-		if (sourceId != 0 && ALC10.alcGetCurrentContext() != 0L) {
+		if (sourceId != 0 && ALC10.alcGetCurrentContext() == sourceContextHandle) {
 			int state = AL10.alGetSourcei(sourceId, AL10.AL_SOURCE_STATE);
 			if (state == AL10.AL_PLAYING || state == AL10.AL_PAUSED) {
 				return Math.max(0, AL10.alGetSourcei(sourceId, AL11.AL_SAMPLE_OFFSET));
@@ -407,12 +604,18 @@ public final class OpenAlStreamChannel implements AutoCloseable {
 			AL10.alSourcef(sourceId, AL10.AL_MAX_DISTANCE, maxDistance);
 			AL10.alSourcef(sourceId, AL10.AL_ROLLOFF_FACTOR, 1.0f);
 			AL10.alSource3f(sourceId, AL10.AL_POSITION, posX, posY, posZ);
+			OpenAlEfxManager.configureSourceSpatialEfx(sourceId, true);
 		} else {
 			AL10.alSourcei(sourceId, AL10.AL_SOURCE_RELATIVE, AL10.AL_TRUE);
 			AL10.alSourcei(sourceId, AL_SOURCE_DISTANCE_MODEL, AL10.AL_NONE);
 			AL10.alSourcef(sourceId, AL10.AL_ROLLOFF_FACTOR, 0.0f);
 			AL10.alSource3f(sourceId, AL10.AL_POSITION, 0.0f, 0.0f, 0.0f);
+			OpenAlEfxManager.configureSourceSpatialEfx(sourceId, false);
 		}
+	}
+
+	private static float lerp(float a, float b, float t) {
+		return a + (b - a) * t;
 	}
 
 	@Override
@@ -421,7 +624,9 @@ public final class OpenAlStreamChannel implements AutoCloseable {
 			return;
 		}
 		closed = true;
-		if (ALC10.alcGetCurrentContext() != 0L) {
+		long currentCtx = ALC10.alcGetCurrentContext();
+		if (currentCtx != 0L && currentCtx == sourceContextHandle) {
+			OpenAlEfxManager.clearAndDeleteSourceFilters(sourceId, efxContextHandle, directFilterId, sendFilterId);
 			if (sourceId != 0) {
 				AL10.alSourceStop(sourceId);
 				AL10.alSourcei(sourceId, AL10.AL_BUFFER, 0);
@@ -433,7 +638,13 @@ public final class OpenAlStreamChannel implements AutoCloseable {
 					AL10.alDeleteBuffers(bufId);
 				}
 			}
+		} else if (currentCtx != 0L && currentCtx == efxContextHandle) {
+			OpenAlEfxManager.clearAndDeleteSourceFilters(0, efxContextHandle, directFilterId, sendFilterId);
 		}
+		directFilterId = 0;
+		sendFilterId = 0;
+		efxContextHandle = 0L;
+		sourceContextHandle = 0L;
 		allBuffers.clear();
 		freeBuffers.clear();
 		queuedMeta.clear();

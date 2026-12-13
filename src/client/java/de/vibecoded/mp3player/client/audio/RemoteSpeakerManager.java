@@ -51,7 +51,7 @@ public final class RemoteSpeakerManager {
 			inbox.offer(chunk);
 		}
 
-		void pump(OpenAlStreamChannel master, boolean paused, float effectiveGain, boolean withinRange) {
+		void pump(Minecraft client, OpenAlStreamChannel master, boolean paused, float effectiveGain, boolean withinRange) {
 			if (master == null || !withinRange || effectiveGain <= 0.0001f) {
 				inbox.clear();
 				if (channel != null) {
@@ -62,10 +62,13 @@ public final class RemoteSpeakerManager {
 			}
 			if (channel == null) {
 				channel = OpenAlStreamChannel.createSpeakerChannel();
+				channel.setEmitterBlockPos(pos);
 				channel.setWorldPosition(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
 			} else {
+				channel.setEmitterBlockPos(pos);
 				channel.setWorldPosition(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
 			}
+			channel.updateWallAcoustics(client);
 			channel.pumpFollower(master, inbox, paused, effectiveGain);
 		}
 
@@ -123,6 +126,7 @@ public final class RemoteSpeakerManager {
 			this.decodeWorker = new RemoteOpusDecodeWorker(speakerName);
 			this.alChannel = new OpenAlStreamChannel(true);
 			if (this.boomboxPos != null) {
+				this.alChannel.setEmitterBlockPos(this.boomboxPos);
 				this.alChannel.setWorldPosition(
 						this.boomboxPos.getX() + 0.5,
 						this.boomboxPos.getY() + 0.5,
@@ -437,21 +441,29 @@ public final class RemoteSpeakerManager {
 					}
 					stream.boomboxPos = null;
 				} else {
+					stream.alChannel.setEmitterBlockPos(bPos);
 					stream.alChannel.setWorldPosition(
 							bPos.getX() + 0.5,
 							bPos.getY() + 0.5,
 							bPos.getZ() + 0.5
 					);
+					if (baseGain > 0.0001f) {
+						stream.alChannel.updateWallAcoustics(client);
+					}
 					primaryGain = baseGain;
 				}
 			} else if (stream.emitFromPlayer) {
 				Player speakerEntity = findPlayer(client, stream.speakerUuid);
 				if (speakerEntity != null) {
+					stream.alChannel.setEmitterBlockPos(null);
 					stream.alChannel.setWorldPosition(
 							speakerEntity.getX(),
 							speakerEntity.getY() + 1.15,
 							speakerEntity.getZ()
 					);
+					if (baseGain > 0.0001f) {
+						stream.alChannel.updateWallAcoustics(client);
+					}
 					primaryGain = baseGain;
 				}
 			}
@@ -467,7 +479,7 @@ public final class RemoteSpeakerManager {
 			for (RemoteSpeakerNode node : stream.speakerNodes.values()) {
 				boolean inRange = client.player != null
 						&& node.pos.distToCenterSqr(client.player.position()) <= ACTIVE_SPEAKER_RANGE_SQR;
-				node.pump(stream.alChannel, stream.paused, baseGain * node.volume, inRange);
+				node.pump(client, stream.alChannel, stream.paused, baseGain * node.volume, inRange);
 			}
 
 			if (finished) {

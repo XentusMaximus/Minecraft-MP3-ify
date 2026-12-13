@@ -1,6 +1,6 @@
-# MP3 Player & Boombox (`Minecraft 26.2` · Fabric · `v1.3.5`)
+# MP3 Player & Boombox (`Minecraft 26.2` · Fabric · `v1.4.0`)
 
-![Version 1.3.5](https://img.shields.io/badge/Version-1.3.5-a855f7?style=flat-square)
+![Version 1.4.0](https://img.shields.io/badge/Version-1.4.0-a855f7?style=flat-square)
 ![Minecraft 26.2](https://img.shields.io/badge/Minecraft-26.2-2ea44f?style=flat-square)
 ![Mod Loader](https://img.shields.io/badge/Loader-Fabric%20%E2%89%A50.20.1-dbd0b4?style=flat-square)
 ![Java 25](https://img.shields.io/badge/Java-25%2B-ed8b00?style=flat-square)
@@ -14,7 +14,10 @@ A sleek **in-game multi-format music player & placeable 3D Boombox** mod for **M
 
 ## Features
 
-- **YouTube Music Integration (`YTM` Tab, New in `v1.3.5`):**
+- **Realistic 3D Wall Occlusion, Doorway Diffraction & Material Acoustics (New in `v1.4.0`):**
+  - **Hybrid OpenAL Soft EFX + `-24 dB/oct` 4-Stage Biquad DSP:** Every 3D Boombox, Linked Speaker, and Handheld 3D Speaker raycasts intervening blocks and open doorway/window diffraction paths in real time (supporting partial `VoxelShape` barriers like open vs. closed doors, trapdoors, glass panes, and slabs, plus flush wall-mounted speakers).
+  - **Material-Accurate Wall Coloration:** Different wall materials shape the muffled sound dynamically — **Wool** acts like dead anechoic studio foam (scooping mids with zero reverb and soundproofing rooms at ~3 blocks), **Wood** & **Wooden Doors** resonate warmly around `255 Hz` like hollow timber panels, **Stone / Concrete / Bricks** crush vocals while letting `92 Hz` nightclub sub-bass throb through masonry, **Glass Windows** cut sub-bass while passing a thin `1.2 kHz` pane resonance, **Metal** adds a tight `740 Hz` sheet-metal ring, and diving **Underwater** engages deep `255 Hz` hydro-resonant filtering.
+- **YouTube Music Integration (`YTM` Tab, `v1.3.5`):**
   - **YouTube Music Account & Library Linking (`http://127.0.0.1:8889/ytmusic`):** Bilingual (English & German) local browser portal and direct in-game linking via YouTube `@Handle` / channel URL, playlist URLs (`music.youtube.com/playlist?list=...`, `browse/VL...`, `browse/MPREb_...`, `OLAK5uy_...`), or optional Browser Session Sync (`Firefox`, `Edge`, `Chrome`, `Brave`, `Opera`, `Vivaldi`) to automatically discover your saved playlists (including playlists created by other users saved to your library) and **Liked Music (`LM`)**.
   - **Full Playlist Loading & Live In-Game Search (`+ / Search`):** Loads entire YouTube Music playlists without any 100-song cap and lets you search any song or artist live on YouTube Music directly from the GUI, resolving tracks by their exact 11-character video ID for 1:1 playback across Headphones, 3D Boomboxes, and Linked Speaker Networks (`+` Queue).
 - **Spotify Account Linking & Playlist Playback (`Spot` Tab, `v1.3.4` / `v1.3.5`):**
@@ -60,8 +63,8 @@ A sleek **in-game multi-format music player & placeable 3D Boombox** mod for **M
 - **Java:** `25+`
 
 ### Getting Started
-1. Drop `mp3player-1.3.5.jar` alongside **Fabric API (`26.2`)** into your Minecraft instance's `mods` folder (e.g., in the Modrinth App).
-   > **Essential World Hosting & Multiplayer Note:** To use **3D Speaker Mode**, a placed **Boombox**, or **Linked Speakers** with friends, all players (and the Fabric server, if dedicated) must have `mp3player-1.3.5.jar` installed. Your friends do **not** need your audio files on their PC — audio from any format is Opus-encoded on-the-fly and streamed live in real time!
+1. Drop `mp3player-1.4.0.jar` alongside **Fabric API (`26.2`)** into your Minecraft instance's `mods` folder (e.g., in the Modrinth App).
+   > **Essential World Hosting & Multiplayer Note:** To use **3D Speaker Mode**, a placed **Boombox**, or **Linked Speakers** with friends, all players (and the Fabric server, if dedicated) must have `mp3player-1.4.0.jar` installed. Your friends do **not** need your audio files on their PC — audio from any format is Opus-encoded on-the-fly and streamed live in real time!
 2. **Add Your Own Audio Files (3 Ways):**
    - **In-Game Button:** Open the MP3 Player or Boombox → Click **"Folder"** *(automatically opens `<minecraft-instance>/mp3s/` in your file manager)*.
    - **Drag & Drop:** Drag `.mp3`, `.m4a`, `.opus`, `.wav`, `.flac`, or `.ogg` files (or folders) directly onto the open player GUI inside Minecraft.
@@ -176,7 +179,7 @@ Requires **JDK 25**:
 .\gradlew.bat build
 ```
 
-The compiled mod JAR will be output to `build/libs/mp3player-1.3.5.jar`.
+The compiled mod JAR will be output to `build/libs/mp3player-1.4.0.jar`.
 
 ---
 

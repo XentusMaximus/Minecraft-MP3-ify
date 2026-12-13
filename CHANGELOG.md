@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.4.0] - 2026-12-13
+
+### Added
+- **Realistic 3D Wall Occlusion, Portal Diffraction & Material-Specific Acoustics (`WallOcclusionAnalyzer`, `WallMaterialProfile`, `WallAcousticDspFilter`, `OpenAlEfxManager`)**:
+  - Added real-time 3D Amanatides & Woo DDA voxel raycasting (with exact partial `VoxelShape.clip` support for open vs. closed doors, trapdoors, glass window panes, slabs, stairs, and open iron bars/grates, plus front-grille ray origins for flush wall-mounted `SpeakerBlock`s and `BoomboxBlock`s) across all 3D audio sources (placed Boomboxes, Linked Speaker arrays, and 3D Handheld Speakers, both local and remote).
+  - **Multi-Path Fresnel Doorway & Corner Diffraction:** Probes 10 bent-ray aperture waypoints around occluded paths and sums through-wall acoustic power with Maekawa-diffracted portal power so open doorways/hallways shade high frequencies naturally and smoothly seal the instant a door is closed.
+  - **Hybrid Zero-Latency OpenAL Soft EFX + 4th-Order (`-24 dB/oct`) DF2T Biquad DSP Cascade:** Combines immediate per-tick `AL_DIRECT_FILTER` (`AL_FILTER_BANDPASS`) and 3 shared context-aware `AL_EFFECT_EAXREVERB` acoustic chambers with per-channel 4-stage Direct Form II Transposed Biquad filtering (`-24 dB/octave` resonant low-pass, 2nd-order high-pass, and RBJ peaking/notch material formant EQ).
+  - **8 Distinct Physical Block Material Signatures:**
+    - **Wool / Carpet / Sponge / Snow / Moss / Sculk (`WOOL_FABRIC`):** Porous studio soundproofing — heavy transmission loss (`~3` blocks virtually soundproofs a room), overdamped low-pass (`Q = 0.56`), `-6 dB` mid-scoop, and `0%` dead anechoic reflection.
+    - **Wood / Planks / Logs / Wooden Doors / Bookshelves (`WOOD_TIMBER`):** Hollow resonant timber — moderate loss with `+6.5 dB @ 255 Hz` warm woody panel vibration resonance and warm `0.44s` timber chamber body.
+    - **Stone / Bricks / Deepslate / Concrete / Obsidian (`HEAVY_STONE`):** High-mass masonry — crushes mids/vocals while letting `+6.0 dB @ 92 Hz` nightclub sub-bass rumble through heavy walls (`1.35x` extra mass scaling for Obsidian/Bedrock).
+    - **Glass / Window Panes / Ice / Amethyst (`GLASS_CRYSTAL`):** Rigid thin window barrier — rolls off sub-bass (`< 135 Hz` high-pass) while transmitting a `+3.8 dB @ 1180 Hz` glass-pane coincidence tone.
+    - **Metal / Iron / Copper / Anvils / Metal Doors (`METAL_PLATE`):** Dense barrier with tight low-cut and `+6.2 dB @ 740 Hz` narrow sheet-metal ringing resonance (`Q = 2.35`).
+    - **Dirt / Sand / Gravel / Mud (`EARTH_SOIL`), Leaves / Foliage (`FOLIAGE_ORGANIC`), and Underwater Immersion (`FLUID_SUBMERGED`):** Damped non-resonant underground soil, gentle high-frequency foliage shading, and automatic `255 Hz` hydro-resonant underwater filtering when submerged.
+
+---
+
 ## [1.3.5] - 2026-11-07
 
 ### Added

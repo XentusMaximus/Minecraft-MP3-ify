@@ -84,7 +84,7 @@ public final class Mp3AudioController {
 			inbox.offer(chunk);
 		}
 
-		void pump(OpenAlStreamChannel master, boolean paused, float effectiveGain, boolean withinRange) {
+		void pump(Minecraft client, OpenAlStreamChannel master, boolean paused, float effectiveGain, boolean withinRange) {
 			if (master == null || !withinRange || effectiveGain <= 0.0001f) {
 				inbox.clear();
 				if (channel != null) {
@@ -95,10 +95,13 @@ public final class Mp3AudioController {
 			}
 			if (channel == null) {
 				channel = OpenAlStreamChannel.createSpeakerChannel();
+				channel.setEmitterBlockPos(pos);
 				channel.setWorldPosition(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
 			} else {
+				channel.setEmitterBlockPos(pos);
 				channel.setWorldPosition(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
 			}
+			channel.updateWallAcoustics(client);
 			channel.pumpFollower(master, inbox, paused, effectiveGain);
 		}
 
@@ -261,6 +264,7 @@ public final class Mp3AudioController {
 				config.save();
 			}
 			if (alChannel != null) {
+				alChannel.setEmitterBlockPos(null);
 				alChannel.setPositional3D(false);
 			}
 			sendSyncSpeakersToServer();
@@ -1366,7 +1370,7 @@ public final class Mp3AudioController {
 		for (LocalSpeakerNode node : speakerNodes.values()) {
 			boolean inRange = mc.player != null
 					&& node.pos.distToCenterSqr(mc.player.position()) <= ACTIVE_SPEAKER_RANGE_SQR;
-			node.pump(alChannel, paused, baseGain * node.volume, inRange);
+			node.pump(mc, alChannel, paused, baseGain * node.volume, inRange);
 		}
 	}
 
@@ -1617,11 +1621,13 @@ public final class Mp3AudioController {
 			this.decodeWorker = new Mp3DecodeWorker("Local-" + track.formatBadge(), trackDecoder, false);
 			this.alChannel = new OpenAlStreamChannel(boomboxMode);
 			if (boomboxMode) {
+				this.alChannel.setEmitterBlockPos(activeBoomboxPos);
 				this.alChannel.setWorldPosition(
 						activeBoomboxPos.getX() + 0.5,
 						activeBoomboxPos.getY() + 0.5,
 						activeBoomboxPos.getZ() + 0.5
 				);
+				this.alChannel.updateWallAcoustics(Minecraft.getInstance());
 			}
 			this.decodeWorker.start();
 		} catch (IOException e) {
@@ -2001,6 +2007,7 @@ public final class Mp3AudioController {
 				this.activeBoomboxDimension = null;
 				this.speakerSystemMode = true;
 				if (alChannel != null) {
+					alChannel.setEmitterBlockPos(null);
 					alChannel.setPositional3D(false);
 				}
 				syncNetworkStreamWithCurrentTargets();
@@ -2029,11 +2036,13 @@ public final class Mp3AudioController {
 		boolean finished = false;
 		if (alChannel != null && decodeWorker != null) {
 			if (isBoomboxActive()) {
+				alChannel.setEmitterBlockPos(activeBoomboxPos);
 				alChannel.setWorldPosition(
 						activeBoomboxPos.getX() + 0.5,
 						activeBoomboxPos.getY() + 0.5,
 						activeBoomboxPos.getZ() + 0.5
 				);
+				alChannel.updateWallAcoustics(client);
 			}
 			float primaryGain = computePrimaryGain(client);
 			finished = alChannel.pump(
@@ -2048,7 +2057,7 @@ public final class Mp3AudioController {
 			for (LocalSpeakerNode node : speakerNodes.values()) {
 				boolean inRange = client.player != null
 						&& node.pos.distToCenterSqr(client.player.position()) <= ACTIVE_SPEAKER_RANGE_SQR;
-				node.pump(alChannel, paused, baseGain * node.volume, inRange);
+				node.pump(client, alChannel, paused, baseGain * node.volume, inRange);
 			}
 		}
 

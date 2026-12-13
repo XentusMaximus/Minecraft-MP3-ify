@@ -11,9 +11,11 @@ import de.vibecoded.mp3player.client.config.Mp3Config;
 import de.vibecoded.mp3player.client.library.Mp3LibraryManager;
 import de.vibecoded.mp3player.mp3.AudioMetadataParsers;
 import de.vibecoded.mp3player.mp3.Mp3TrackInfo;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URLDecoder;
@@ -186,6 +188,8 @@ public final class SpotifyManager {
 	private volatile Path cachedYtDlpBinary;
 	private volatile boolean ytDlpUpdateChecked = false;
 	private volatile Path cachedFfmpegDir;
+	private volatile String cachedJsRuntimeSpec;
+	private volatile boolean jsRuntimeChecked = false;
 
 	public SpotifyManager(Mp3Config config, Mp3LibraryManager library) {
 		this.config = config;
@@ -1530,35 +1534,19 @@ public final class SpotifyManager {
 				String strictTitleExclusions = buildTitleFilterClause(track, true);
 				String relaxedTitleExclusions = buildTitleFilterClause(track, false);
 
-				Path downloaded = runYtDlpSearchDownload(
-						ytDlp,
-						safeId,
-						"ytsearch5:" + query + " Topic",
-						buildMatchFilter(targetDur, 8, false, strictTitleExclusions)
+				List<SearchAttempt> attempts = List.of(
+						new SearchAttempt("ytsearch5:" + query + " Topic", buildMatchFilter(targetDur, 8, false, strictTitleExclusions)),
+						new SearchAttempt("ytsearch5:" + query + " Official Audio", buildMatchFilter(targetDur, 12, false, strictTitleExclusions)),
+						new SearchAttempt("ytsearch5:" + query, buildMatchFilter(targetDur, 20, false, relaxedTitleExclusions)),
+						new SearchAttempt("scsearch5:" + query, buildMatchFilter(targetDur, 8, true, strictTitleExclusions))
 				);
-				if (downloaded == null) {
-					downloaded = runYtDlpSearchDownload(
-							ytDlp,
-							safeId,
-							"ytsearch5:" + query + " Official Audio",
-							buildMatchFilter(targetDur, 12, false, strictTitleExclusions)
-					);
-				}
-				if (downloaded == null) {
-					downloaded = runYtDlpSearchDownload(
-							ytDlp,
-							safeId,
-							"ytsearch5:" + query,
-							buildMatchFilter(targetDur, 20, false, relaxedTitleExclusions)
-					);
-				}
-				if (downloaded == null) {
-					downloaded = runYtDlpSearchDownload(
-							ytDlp,
-							safeId,
-							"scsearch5:" + query,
-							buildMatchFilter(targetDur, 8, true, strictTitleExclusions)
-					);
+
+				Path downloaded = null;
+				for (SearchAttempt attempt : attempts) {
+					downloaded = runYtDlpSearchDownload(ytDlp, safeId, attempt.querySpec(), attempt.matchFilter());
+					if (downloaded != null) {
+						break;
+					}
 				}
 				if (downloaded != null && Files.isRegularFile(downloaded) && Files.size(downloaded) > 1024) {
 					Mp3TrackInfo parsed = AudioMetadataParsers.parse(downloaded);
@@ -1596,7 +1584,11 @@ public final class SpotifyManager {
 	}
 
 	private static String buildTitleFilterClause(SpotifyTrack track, boolean strict) {
-		String lower = (track.displayTitle() + " " + track.displayArtist()).toLowerCase(Locale.ROOT);
+		return buildTitleFilterClause(track.displayTitle(), track.displayArtist(), strict);
+	}
+
+	public static String buildTitleFilterClause(String title, String artist, boolean strict) {
+		String lower = ((title != null ? title : "") + " " + (artist != null ? artist : "")).toLowerCase(Locale.ROOT);
 		List<String> banned = new ArrayList<>();
 		if (!lower.contains("slowed")) {
 			banned.add("slowed");
@@ -1641,7 +1633,7 @@ public final class SpotifyManager {
 		return "title !~= '(?i)(" + String.join("|", banned) + ")'";
 	}
 
-	private static String buildMatchFilter(
+	public static String buildMatchFilter(
 			int targetDurationSec,
 			int toleranceSec,
 			boolean excludePreviewFormat,
@@ -1663,14 +1655,24 @@ public final class SpotifyManager {
 		return String.join(" & ", parts);
 	}
 
+	public record SearchAttempt(String querySpec, String matchFilter) {
+	}
+
+	public static String audioFormatSelector(Path ffmpeg) {
+		return ffmpeg != null
+				? "bestaudio[ext=m4a]/bestaudio[acodec=opus]/http_mp3_1_0/hls_mp3_1_0/bestaudio"
+				: "bestaudio[ext=m4a]/http_mp3_1_0/hls_mp3_1_0/bestaudio[ext!=webm]";
+	}
+
 	private Path runYtDlpSearchDownload(Path ytDlp, String safeId, String searchSpec, String matchFilter) {
 		try {
 			String outTemplate = spotifyCacheDir.resolve("spotify_v2_" + safeId + ".%(ext)s").toString();
+			Path ffmpeg = findFfmpegDirectory();
 			List<String> cmd = new ArrayList<>();
 			cmd.add(ytDlp.toString());
 			cmd.add(searchSpec);
 			cmd.add("-f");
-			cmd.add("bestaudio[ext=m4a]/http_mp3_1_0/hls_mp3_1_0/bestaudio");
+			cmd.add(audioFormatSelector(ffmpeg));
 			if (matchFilter != null && !matchFilter.isBlank()) {
 				cmd.add("--match-filter");
 				cmd.add(matchFilter);
@@ -1682,7 +1684,12 @@ public final class SpotifyManager {
 			cmd.add("--no-playlist");
 			cmd.add("--no-warnings");
 
-			Path ffmpeg = findFfmpegDirectory();
+			String jsRuntime = detectJsRuntimeSpec();
+			if (jsRuntime != null && !jsRuntime.isBlank()) {
+				cmd.add("--js-runtimes");
+				cmd.add(jsRuntime);
+			}
+
 			if (ffmpeg != null) {
 				cmd.add("-x");
 				cmd.add("--audio-format");
@@ -1762,6 +1769,82 @@ public final class SpotifyManager {
 
 	public Path cacheDirectory() {
 		return spotifyCacheDir;
+	}
+
+	public Mp3LibraryManager library() {
+		return library;
+	}
+
+	public String detectJsRuntimeSpec() {
+		if (jsRuntimeChecked) {
+			return cachedJsRuntimeSpec;
+		}
+		synchronized (this) {
+			if (jsRuntimeChecked) {
+				return cachedJsRuntimeSpec;
+			}
+			boolean isWindows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+			String denoExe = isWindows ? "deno.exe" : "deno";
+			String nodeExe = isWindows ? "node.exe" : "node";
+
+			Path denoPath = findExecutableInCommonLocations(denoExe, isWindows);
+			if (denoPath != null) {
+				cachedJsRuntimeSpec = "deno:" + denoPath;
+				jsRuntimeChecked = true;
+				return cachedJsRuntimeSpec;
+			}
+			Path nodePath = findExecutableInCommonLocations(nodeExe, isWindows);
+			if (nodePath != null) {
+				cachedJsRuntimeSpec = "node:" + nodePath;
+				jsRuntimeChecked = true;
+				return cachedJsRuntimeSpec;
+			}
+			jsRuntimeChecked = true;
+			return null;
+		}
+	}
+
+	private static Path findExecutableInCommonLocations(String exeName, boolean isWindows) {
+		String pathEnv = System.getenv("PATH");
+		if (pathEnv != null) {
+			for (String entry : pathEnv.split(File.pathSeparator)) {
+				if (entry == null || entry.isBlank()) {
+					continue;
+				}
+				try {
+					Path candidate = Path.of(entry.trim()).resolve(exeName);
+					if (Files.isRegularFile(candidate)) {
+						return candidate;
+					}
+				} catch (Exception ignored) {
+				}
+			}
+		}
+		if (isWindows) {
+			List<Path> extraCandidates = new ArrayList<>();
+			String progFiles = System.getenv("ProgramFiles");
+			if (progFiles != null && !progFiles.isBlank()) {
+				extraCandidates.add(Path.of(progFiles, "nodejs", exeName));
+			}
+			String localAppData = System.getenv("LOCALAPPDATA");
+			if (localAppData != null && !localAppData.isBlank()) {
+				extraCandidates.add(Path.of(localAppData, "Programs", "nodejs", exeName));
+				extraCandidates.add(Path.of(localAppData, "Microsoft", "WinGet", "Links", exeName));
+			}
+			String userHome = System.getProperty("user.home");
+			if (userHome != null && !userHome.isBlank()) {
+				extraCandidates.add(Path.of(userHome, ".deno", "bin", exeName));
+			}
+			for (Path p : extraCandidates) {
+				try {
+					if (Files.isRegularFile(p)) {
+						return p;
+					}
+				} catch (Exception ignored) {
+				}
+			}
+		}
+		return null;
 	}
 
 	public synchronized Path findOrProvisionYtDlp() {
@@ -1872,7 +1955,7 @@ public final class SpotifyManager {
 
 		String pathEnv = System.getenv("PATH");
 		if (pathEnv != null) {
-			for (String entry : pathEnv.split(java.io.File.pathSeparator)) {
+			for (String entry : pathEnv.split(File.pathSeparator)) {
 				if (entry == null || entry.isBlank()) {
 					continue;
 				}
@@ -1917,7 +2000,7 @@ public final class SpotifyManager {
 			Files.deleteIfExists(destFile);
 			String currentUrl = url;
 			for (int redirects = 0; redirects < 6; redirects++) {
-				java.net.HttpURLConnection conn = (java.net.HttpURLConnection) URI.create(currentUrl).toURL().openConnection();
+				HttpURLConnection conn = (HttpURLConnection) URI.create(currentUrl).toURL().openConnection();
 				conn.setInstanceFollowRedirects(false);
 				conn.setConnectTimeout(15_000);
 				conn.setReadTimeout(90_000);
@@ -2034,7 +2117,7 @@ public final class SpotifyManager {
 
 		String pathEnv = System.getenv("PATH");
 		if (pathEnv != null) {
-			for (String entry : pathEnv.split(java.io.File.pathSeparator)) {
+			for (String entry : pathEnv.split(File.pathSeparator)) {
 				if (entry == null || entry.isBlank()) {
 					continue;
 				}

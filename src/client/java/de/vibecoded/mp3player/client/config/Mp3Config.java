@@ -8,7 +8,6 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Properties;
 import net.fabricmc.loader.api.FabricLoader;
@@ -50,26 +49,26 @@ public final class Mp3Config {
 	}
 
 	private final Path configFile;
-	private float volume = 0.80f;
-	private float optionsVolume = 1.00f;
-	private boolean speaker3dMode = false;
-	private boolean shuffle = false;
-	private LoopMode loopMode = LoopMode.OFF;
-	private boolean muteOthers = false;
-	private boolean linkedSpeakersEnabled = true;
+	private volatile float volume = 0.80f;
+	private volatile float optionsVolume = 1.00f;
+	private volatile boolean speaker3dMode = false;
+	private volatile boolean shuffle = false;
+	private volatile LoopMode loopMode = LoopMode.OFF;
+	private volatile boolean muteOthers = false;
+	private volatile boolean linkedSpeakersEnabled = true;
 	private final List<LinkedSpeaker> linkedSpeakers = new ArrayList<>();
 
 	// Spotify Account Link & Playlist Configuration
-	private String spotifyClientId = "";
-	private String spotifyAccessToken = "";
-	private String spotifyRefreshToken = "";
-	private long spotifyTokenExpiresAt = 0L;
-	private String spotifyAccountName = "";
+	private volatile String spotifyClientId = "";
+	private volatile String spotifyAccessToken = "";
+	private volatile String spotifyRefreshToken = "";
+	private volatile long spotifyTokenExpiresAt = 0L;
+	private volatile String spotifyAccountName = "";
 	private final List<String> spotifySavedPlaylists = new ArrayList<>();
 
 	// YouTube Music Account Link & Playlist Configuration
-	private String ytMusicAccountName = "";
-	private String ytMusicCookieBrowser = "";
+	private volatile String ytMusicAccountName = "";
+	private volatile String ytMusicCookieBrowser = "";
 	private final List<String> ytMusicSavedPlaylists = new ArrayList<>();
 
 	public Mp3Config() {
@@ -137,11 +136,11 @@ public final class Mp3Config {
 		this.linkedSpeakersEnabled = linkedSpeakersEnabled;
 	}
 
-	public List<LinkedSpeaker> linkedSpeakers() {
-		return Collections.unmodifiableList(linkedSpeakers);
+	public synchronized List<LinkedSpeaker> linkedSpeakers() {
+		return List.copyOf(linkedSpeakers);
 	}
 
-	public void setLinkedSpeakers(List<LinkedSpeaker> speakers) {
+	public synchronized void setLinkedSpeakers(List<LinkedSpeaker> speakers) {
 		linkedSpeakers.clear();
 		if (speakers != null) {
 			for (LinkedSpeaker ls : speakers) {
@@ -199,11 +198,11 @@ public final class Mp3Config {
 		return !spotifyAccountName.isBlank() || !spotifyAccessToken.isBlank() || !spotifyRefreshToken.isBlank();
 	}
 
-	public List<String> spotifySavedPlaylists() {
-		return Collections.unmodifiableList(spotifySavedPlaylists);
+	public synchronized List<String> spotifySavedPlaylists() {
+		return List.copyOf(spotifySavedPlaylists);
 	}
 
-	public void setSpotifySavedPlaylists(List<String> playlists) {
+	public synchronized void setSpotifySavedPlaylists(List<String> playlists) {
 		spotifySavedPlaylists.clear();
 		if (playlists != null) {
 			for (String id : playlists) {
@@ -214,7 +213,7 @@ public final class Mp3Config {
 		}
 	}
 
-	public void clearSpotifyAccount() {
+	public synchronized void clearSpotifyAccount() {
 		this.spotifyAccessToken = "";
 		this.spotifyRefreshToken = "";
 		this.spotifyTokenExpiresAt = 0L;
@@ -238,15 +237,15 @@ public final class Mp3Config {
 		this.ytMusicCookieBrowser = ytMusicCookieBrowser != null ? ytMusicCookieBrowser.trim() : "";
 	}
 
-	public boolean isYtMusicLinked() {
+	public synchronized boolean isYtMusicLinked() {
 		return !ytMusicAccountName.isBlank() || !ytMusicCookieBrowser.isBlank() || !ytMusicSavedPlaylists.isEmpty();
 	}
 
-	public List<String> ytMusicSavedPlaylists() {
-		return Collections.unmodifiableList(ytMusicSavedPlaylists);
+	public synchronized List<String> ytMusicSavedPlaylists() {
+		return List.copyOf(ytMusicSavedPlaylists);
 	}
 
-	public void setYtMusicSavedPlaylists(List<String> playlists) {
+	public synchronized void setYtMusicSavedPlaylists(List<String> playlists) {
 		ytMusicSavedPlaylists.clear();
 		if (playlists != null) {
 			for (String id : playlists) {
@@ -257,13 +256,13 @@ public final class Mp3Config {
 		}
 	}
 
-	public void clearYtMusicAccount() {
+	public synchronized void clearYtMusicAccount() {
 		this.ytMusicAccountName = "";
 		this.ytMusicCookieBrowser = "";
 		this.ytMusicSavedPlaylists.clear();
 	}
 
-	public void load() {
+	public synchronized void load() {
 		if (!Files.isRegularFile(configFile)) {
 			save();
 			return;
@@ -320,7 +319,7 @@ public final class Mp3Config {
 		}
 	}
 
-	public void save() {
+	public synchronized void save() {
 		Properties props = new Properties();
 		props.setProperty("volume", Float.toString(volume));
 		props.setProperty("optionsVolume", Float.toString(optionsVolume));

@@ -21,6 +21,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -35,6 +36,7 @@ import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import net.minecraft.client.Minecraft;
 import net.minecraft.util.Util;
 
@@ -48,6 +50,12 @@ public final class YtMusicManager {
 	public static final String SEARCH_PLAYLIST_PREFIX = "__ytm_search__:";
 	public static final String YTMUSIC_QUEUE_PREFIX = "ytmusic:";
 	private static final int DEFAULT_PORTAL_PORT = 8889;
+	private static final List<String> CANDIDATE_BROWSERS = List.of(
+			"firefox", "edge", "chrome", "brave", "opera", "opera:Opera GX Stable", "vivaldi"
+	);
+	private static final List<String> SUPPORTED_CACHE_EXTENSIONS = List.of(
+			".mp3", ".m4a", ".opus", ".ogg", ".wav", ".flac"
+	);
 
 	private static final Pattern PLAYLIST_ID_PATTERN = Pattern.compile(
 			"(?:[?&]list=|music\\.youtube\\.com/browse/VL|^(?:PL|OLAK5uy_|RDCLAK5uy_|RDAMPL|UU|FL|LL|LM))([a-zA-Z0-9_-]+)"
@@ -151,13 +159,13 @@ public final class YtMusicManager {
 			return t;
 		});
 
-		if (config.isYtMusicLinked()) {
+		if (isAccountLinked()) {
 			refreshPlaylistsAsync(null);
 		}
 	}
 
 	public boolean isAccountLinked() {
-		return config.isYtMusicLinked();
+		return config.isYtMusicLinked() || hasAuthCookiesInSavedFile();
 	}
 
 	public String accountName() {
@@ -169,7 +177,7 @@ public final class YtMusicManager {
 		if (browser != null && !browser.isBlank()) {
 			return "YT Music (" + browser + ")";
 		}
-		return "YT Music Nutzer";
+		return SpotifyManager.isGermanLocale() ? "YT Music Nutzer" : "YT Music User";
 	}
 
 	public List<YtMusicPlaylist> playlists() {
@@ -222,6 +230,7 @@ public final class YtMusicManager {
 	public void unlinkAccount() {
 		config.clearYtMusicAccount();
 		config.save();
+		deleteQuietly(spotifyManager.cacheDirectory().getParent().resolve(".bin").resolve("ytm_cookies.txt"));
 		this.playlists = Collections.emptyList();
 		this.playlistTracksCache.clear();
 		stopPortalServer();
@@ -376,7 +385,7 @@ public final class YtMusicManager {
 
 				// 1. Always add "Liked Music" (LM) first if saved or if Browser / cookies.txt is active
 				boolean hasCookieAuth = (config.ytMusicCookieBrowser() != null && !config.ytMusicCookieBrowser().isBlank())
-						|| resolveCookiesFile() != null;
+						|| hasAuthCookiesInSavedFile();
 				if (hasCookieAuth || config.ytMusicSavedPlaylists().contains(LIKED_MUSIC_ID)) {
 					List<YtMusicTrack> existingLm = playlistTracksCache.get(LIKED_MUSIC_ID);
 					loaded.put(LIKED_MUSIC_ID, new YtMusicPlaylist(
@@ -456,7 +465,9 @@ public final class YtMusicManager {
 		if (ytDlp == null) {
 			return;
 		}
-		JsonObject root = runYtDlpDumpCommand(ytDlp, tabUrl, useCookies ? config.ytMusicCookieBrowser() : null);
+		JsonObject root = useCookies
+				? executeYtDlpJsonDump(ytDlp, tabUrl, true, false)
+				: runYtDlpDumpCommand(ytDlp, tabUrl, null, false, true);
 		if (root == null || !root.has("entries") || !root.get("entries").isJsonArray()) {
 			return;
 		}
@@ -471,8 +482,8 @@ public final class YtMusicManager {
 				continue;
 			}
 			String url = getJsonString(obj, "url");
-			String plId = extractPlaylistId(id != null ? id : url);
-			if (plId == null && url != null) {
+			String plId = extractPlaylistId(id);
+			if (plId == null) {
 				plId = extractPlaylistId(url);
 			}
 			String title = getJsonString(obj, "title");
@@ -558,10 +569,6 @@ public final class YtMusicManager {
 		}
 	}
 
-	private static final String[] CANDIDATE_BROWSERS = {
-			"firefox", "edge", "chrome", "brave", "opera", "opera:Opera GX Stable", "vivaldi"
-	};
-
 	private YtMusicPlaylist fetchPlaylistMetadataAndTracks(String playlistId) {
 		Path ytDlp = spotifyManager.findOrProvisionYtDlp();
 		if (ytDlp == null) {
@@ -629,13 +636,13 @@ public final class YtMusicManager {
 			}
 		}
 
-		String title = metaHolder[0];
-		if (isLikedMusic || title == null || title.isBlank() || "Liked videos".equalsIgnoreCase(title)) {
-			if (isLikedMusic) {
-				title = de ? "Mag ich (Liked Music)" : "Liked Music";
-			} else if (title == null || title.isBlank()) {
-				title = "Playlist " + playlistId;
-			}
+		String title;
+		if (isLikedMusic) {
+			title = de ? "Mag ich (Liked Music)" : "Liked Music";
+		} else if (metaHolder[0] != null && !metaHolder[0].isBlank() && !"Liked videos".equalsIgnoreCase(metaHolder[0])) {
+			title = metaHolder[0];
+		} else {
+			title = "Playlist " + playlistId;
 		}
 		String uploader = metaHolder[1];
 		if (uploader == null || uploader.isBlank()) {
@@ -667,9 +674,11 @@ public final class YtMusicManager {
 			String[] metaHolder
 	) {
 		int before = outTracks.size();
-		Path cookiesFile = resolveCookiesFile();
-		if (cookiesFile != null) {
-			streamPlaylistTracksFromYtDlp(ytDlp, playlistId, url, null, cookiesFile, outTracks, metaHolder);
+		if (hasAuthCookiesInSavedFile()) {
+			streamPlaylistTracksFromYtDlp(ytDlp, playlistId, url, null, true, false, outTracks, metaHolder);
+			if (outTracks.size() == before) {
+				streamPlaylistTracksFromYtDlp(ytDlp, playlistId, url, null, true, true, outTracks, metaHolder);
+			}
 			if (outTracks.size() > before) {
 				return;
 			}
@@ -677,14 +686,20 @@ public final class YtMusicManager {
 
 		String configuredBrowser = config.ytMusicCookieBrowser();
 		if (configuredBrowser != null && !configuredBrowser.isBlank()) {
-			streamPlaylistTracksFromYtDlp(ytDlp, playlistId, url, configuredBrowser, null, outTracks, metaHolder);
+			streamPlaylistTracksFromYtDlp(ytDlp, playlistId, url, configuredBrowser, false, false, outTracks, metaHolder);
+			if (outTracks.size() == before) {
+				streamPlaylistTracksFromYtDlp(ytDlp, playlistId, url, configuredBrowser, false, true, outTracks, metaHolder);
+			}
 			if (outTracks.size() > before) {
 				return;
 			}
 		}
 
 		if (!requireAuth) {
-			streamPlaylistTracksFromYtDlp(ytDlp, playlistId, url, null, null, outTracks, metaHolder);
+			streamPlaylistTracksFromYtDlp(ytDlp, playlistId, url, null, false, true, outTracks, metaHolder);
+			if (outTracks.size() == before) {
+				streamPlaylistTracksFromYtDlp(ytDlp, playlistId, url, null, false, false, outTracks, metaHolder);
+			}
 			if (outTracks.size() > before) {
 				return;
 			}
@@ -694,7 +709,10 @@ public final class YtMusicManager {
 			if (candidate.equalsIgnoreCase(configuredBrowser)) {
 				continue;
 			}
-			streamPlaylistTracksFromYtDlp(ytDlp, playlistId, url, candidate, null, outTracks, metaHolder);
+			streamPlaylistTracksFromYtDlp(ytDlp, playlistId, url, candidate, false, false, outTracks, metaHolder);
+			if (outTracks.size() == before) {
+				streamPlaylistTracksFromYtDlp(ytDlp, playlistId, url, candidate, false, true, outTracks, metaHolder);
+			}
 			if (outTracks.size() > before) {
 				config.setYtMusicCookieBrowser(candidate);
 				config.save();
@@ -707,31 +725,33 @@ public final class YtMusicManager {
 	 * Streams flat-playlist entries line-by-line (-j) with stderr discarded at the OS level so that
 	 * large playlists (e.g. 813+ Liked Music tracks across 9+ pages) never deadlock on stderr pipe buffers
 	 * and populate the UI progressively every 25 tracks as each page arrives!
+	 * Always uses a temporary copy when reading cookies.txt so yt-dlp cannot overwrite/wipe user cookies!
 	 */
 	private void streamPlaylistTracksFromYtDlp(
 			Path ytDlp,
 			String playlistId,
 			String url,
 			String cookieBrowser,
-			Path cookiesFile,
+			boolean useCookiesFile,
+			boolean skipAuthCheck,
 			Map<String, YtMusicTrack> outTracks,
 			String[] metaHolder
 	) {
+		Path tempCookies = useCookiesFile ? createTempCookiesCopy() : null;
+		if (useCookiesFile && tempCookies == null) {
+			return;
+		}
 		try {
 			List<String> cmd = new ArrayList<>();
 			cmd.add(ytDlp.toString());
 			cmd.add("--flat-playlist");
 			cmd.add("-j");
 			cmd.add("--no-warnings");
-			cmd.add("--extractor-args");
-			cmd.add("youtubetab:skip=authcheck");
-			if (cookiesFile != null && Files.isRegularFile(cookiesFile)) {
-				cmd.add("--cookies");
-				cmd.add(cookiesFile.toString());
-			} else if (cookieBrowser != null && !cookieBrowser.isBlank()) {
-				cmd.add("--cookies-from-browser");
-				cmd.add(cookieBrowser);
+			if (skipAuthCheck) {
+				cmd.add("--extractor-args");
+				cmd.add("youtubetab:skip=authcheck");
 			}
+			appendRuntimeAndCookieArgs(cmd, tempCookies, cookieBrowser);
 			cmd.add(url);
 
 			ProcessBuilder pb = new ProcessBuilder(cmd);
@@ -790,6 +810,8 @@ public final class YtMusicManager {
 			}
 		} catch (Exception e) {
 			Mp3PlayerMod.LOGGER.debug("yt-dlp stream failed for {}: {}", url, e.getMessage());
+		} finally {
+			deleteQuietly(tempCookies);
 		}
 	}
 
@@ -806,6 +828,42 @@ public final class YtMusicManager {
 		} catch (IOException ignored) {
 		}
 		return null;
+	}
+
+	private boolean hasAuthCookiesInSavedFile() {
+		Path src = resolveCookiesFile();
+		if (src == null) {
+			return false;
+		}
+		try {
+			String content = Files.readString(src, StandardCharsets.UTF_8);
+			return content.contains("SAPISID")
+					|| content.contains("__Secure-1PAPISID")
+					|| content.contains("__Secure-3PAPISID")
+					|| content.contains("\tSID\t")
+					|| content.contains("__Secure-1PSID")
+					|| content.contains("LOGIN_INFO");
+		} catch (IOException e) {
+			return false;
+		}
+	}
+
+	/**
+	 * Copies the user's saved cookies.txt to an isolated temp file so yt-dlp's MozillaCookieJar
+	 * save-on-exit behavior can NEVER overwrite or wipe rotated auth cookies from the user's file!
+	 */
+	private Path createTempCookiesCopy() {
+		Path src = resolveCookiesFile();
+		if (src == null) {
+			return null;
+		}
+		try {
+			Path tmp = Files.createTempFile("mp3player_ytm_cookies_", ".txt");
+			Files.copy(src, tmp, StandardCopyOption.REPLACE_EXISTING);
+			return tmp;
+		} catch (IOException e) {
+			return null;
+		}
 	}
 
 	private List<YtMusicTrack> runYtMusicQueryTracks(String query) {
@@ -829,7 +887,7 @@ public final class YtMusicManager {
 			targetSpec = "ytsearch15:" + query;
 		}
 
-		JsonObject root = executeYtDlpJsonDump(ytDlp, targetSpec, false);
+		JsonObject root = executeYtDlpJsonDump(ytDlp, targetSpec, false, true);
 		if (root == null) {
 			return Collections.emptyList();
 		}
@@ -848,30 +906,46 @@ public final class YtMusicManager {
 		return Collections.emptyList();
 	}
 
-	private JsonObject executeYtDlpJsonDump(Path ytDlp, String urlOrSearch, boolean allowBrowserCookies) {
+	private JsonObject executeYtDlpJsonDump(
+			Path ytDlp,
+			String urlOrSearch,
+			boolean allowBrowserCookies,
+			boolean skipAuthCheck
+	) {
+		if (allowBrowserCookies && hasAuthCookiesInSavedFile()) {
+			JsonObject withFile = runYtDlpDumpCommand(ytDlp, urlOrSearch, null, true, skipAuthCheck);
+			if (hasValidEntries(withFile)) {
+				return withFile;
+			}
+		}
 		String cookieBrowser = config.ytMusicCookieBrowser();
 		if (allowBrowserCookies && cookieBrowser != null && !cookieBrowser.isBlank()) {
-			JsonObject withCookies = runYtDlpDumpCommand(ytDlp, urlOrSearch, cookieBrowser);
+			JsonObject withCookies = runYtDlpDumpCommand(ytDlp, urlOrSearch, cookieBrowser, false, skipAuthCheck);
 			if (hasValidEntries(withCookies)) {
 				return withCookies;
 			}
 		}
-		JsonObject noCookies = runYtDlpDumpCommand(ytDlp, urlOrSearch, null);
-		if (hasValidEntries(noCookies)) {
-			return noCookies;
+		if (!allowBrowserCookies) {
+			return runYtDlpDumpCommand(ytDlp, urlOrSearch, null, false, skipAuthCheck);
 		}
-		if (allowBrowserCookies) {
-			return probeBrowsersForJsonDump(ytDlp, urlOrSearch, cookieBrowser);
+		JsonObject probed = probeBrowsersForJsonDump(ytDlp, urlOrSearch, cookieBrowser, skipAuthCheck);
+		if (hasValidEntries(probed)) {
+			return probed;
 		}
-		return noCookies;
+		return runYtDlpDumpCommand(ytDlp, urlOrSearch, null, false, skipAuthCheck);
 	}
 
-	private JsonObject probeBrowsersForJsonDump(Path ytDlp, String url, String alreadyTried) {
+	private JsonObject probeBrowsersForJsonDump(
+			Path ytDlp,
+			String url,
+			String alreadyTried,
+			boolean skipAuthCheck
+	) {
 		for (String candidate : CANDIDATE_BROWSERS) {
 			if (candidate.equalsIgnoreCase(alreadyTried)) {
 				continue;
 			}
-			JsonObject res = runYtDlpDumpCommand(ytDlp, url, candidate);
+			JsonObject res = runYtDlpDumpCommand(ytDlp, url, candidate, false, skipAuthCheck);
 			if (hasValidEntries(res)) {
 				config.setYtMusicCookieBrowser(candidate);
 				config.save();
@@ -891,23 +965,28 @@ public final class YtMusicManager {
 		return root.has("id") && root.has("title");
 	}
 
-	private JsonObject runYtDlpDumpCommand(Path ytDlp, String urlOrSearch, String cookieBrowser) {
+	private JsonObject runYtDlpDumpCommand(
+			Path ytDlp,
+			String urlOrSearch,
+			String cookieBrowser,
+			boolean useCookiesFile,
+			boolean skipAuthCheck
+	) {
+		Path tempCookies = useCookiesFile ? createTempCookiesCopy() : null;
+		if (useCookiesFile && tempCookies == null) {
+			return null;
+		}
 		try {
 			List<String> cmd = new ArrayList<>();
 			cmd.add(ytDlp.toString());
 			cmd.add("--flat-playlist");
 			cmd.add("--dump-single-json");
 			cmd.add("--no-warnings");
-			cmd.add("--extractor-args");
-			cmd.add("youtubetab:skip=authcheck");
-			Path cookiesFile = resolveCookiesFile();
-			if (cookiesFile != null) {
-				cmd.add("--cookies");
-				cmd.add(cookiesFile.toString());
-			} else if (cookieBrowser != null && !cookieBrowser.isBlank()) {
-				cmd.add("--cookies-from-browser");
-				cmd.add(cookieBrowser);
+			if (skipAuthCheck) {
+				cmd.add("--extractor-args");
+				cmd.add("youtubetab:skip=authcheck");
 			}
+			appendRuntimeAndCookieArgs(cmd, tempCookies, cookieBrowser);
 			cmd.add(urlOrSearch);
 
 			ProcessBuilder pb = new ProcessBuilder(cmd);
@@ -929,6 +1008,8 @@ public final class YtMusicManager {
 		} catch (Exception e) {
 			Mp3PlayerMod.LOGGER.debug("yt-dlp JSON dump failed for {}: {}", urlOrSearch, e.getMessage());
 			return null;
+		} finally {
+			deleteQuietly(tempCookies);
 		}
 	}
 
@@ -954,12 +1035,25 @@ public final class YtMusicManager {
 		if (obj == null) {
 			return null;
 		}
+		String entryType = getJsonString(obj, "_type");
+		if ("playlist".equalsIgnoreCase(entryType)) {
+			return null;
+		}
 		String id = getJsonString(obj, "id");
+		String url = getJsonString(obj, "url");
+		if ((id == null || id.length() != 11) && url != null) {
+			Matcher vm = VIDEO_ID_PATTERN.matcher(url);
+			if (vm.find()) {
+				id = vm.group(1);
+			}
+		}
 		String rawTitle = getJsonString(obj, "title");
 		if (id == null || id.isBlank() || rawTitle == null || rawTitle.isBlank()) {
 			return null;
 		}
-		if ("[Private video]".equalsIgnoreCase(rawTitle) || "[Deleted video]".equalsIgnoreCase(rawTitle)) {
+		if ("[Private video]".equalsIgnoreCase(rawTitle)
+				|| "[Deleted video]".equalsIgnoreCase(rawTitle)
+				|| "[Unavailable video]".equalsIgnoreCase(rawTitle)) {
 			return null;
 		}
 
@@ -1026,6 +1120,16 @@ public final class YtMusicManager {
 			} catch (Exception ignored) {
 			}
 		}
+		String targetTitle = track.displayTitle().toLowerCase(Locale.ROOT);
+		String targetArtist = track.displayArtist().toLowerCase(Locale.ROOT);
+		for (Mp3TrackInfo local : spotifyManager.library().tracks()) {
+			String lTitle = local.displayTitle().toLowerCase(Locale.ROOT);
+			String lArtist = local.artist() != null ? local.artist().toLowerCase(Locale.ROOT) : "";
+			if (lTitle.equals(targetTitle)
+					&& (targetArtist.isEmpty() || lArtist.contains(targetArtist) || lTitle.contains(targetArtist))) {
+				return overrideYtMusicMetadata(local, track);
+			}
+		}
 		return null;
 	}
 
@@ -1090,40 +1194,113 @@ public final class YtMusicManager {
 	}
 
 	private Mp3TrackInfo downloadAndParseTrack(YtMusicTrack track) {
+		String lastDiagError = "unknown";
 		try {
 			Path cacheDir = spotifyManager.cacheDirectory();
 			Files.createDirectories(cacheDir);
-			String safeId = track.id().replaceAll("[^a-zA-Z0-9_-]", "");
+			String safeId = sanitizeTrackId(track.id(), track.fullDisplayLabel());
+			cleanupPartialFiles(cacheDir, safeId);
 
 			Path ytDlp = spotifyManager.findOrProvisionYtDlp();
 			if (ytDlp != null) {
-				String videoUrl = "https://www.youtube.com/watch?v=" + safeId;
-				Path downloaded = runYtDlpDirectVideoDownload(ytDlp, cacheDir, safeId, videoUrl);
+				Path downloaded = null;
+				String[] errOut = new String[1];
+
+				// Stage 1: Direct exact Video ID download (fastest 1:1 path)
+				if (safeId.length() == 11) {
+					String videoUrl = "https://www.youtube.com/watch?v=" + safeId;
+					downloaded = runYtDlpDownload(ytDlp, cacheDir, safeId, videoUrl, null, false, null, errOut);
+
+					// Stage 2: Retry exact Video ID with read-only temp cookies / browser cookies (for age-gated / private tracks)
+					if (downloaded == null) {
+						if (hasAuthCookiesInSavedFile()) {
+							downloaded = runYtDlpDownload(ytDlp, cacheDir, safeId, videoUrl, null, true, null, errOut);
+						}
+						String cookieBrowser = config.ytMusicCookieBrowser();
+						if (downloaded == null && cookieBrowser != null && !cookieBrowser.isBlank()) {
+							downloaded = runYtDlpDownload(ytDlp, cacheDir, safeId, videoUrl, null, false, cookieBrowser, errOut);
+						}
+					}
+				}
+
+				// Stage 3: Studio-accurate search fallback when a playlist's old Topic Video ID was re-uploaded or removed
+				if (downloaded == null) {
+					String query = track.fullDisplayLabel();
+					int targetDur = track.durationSeconds();
+					String strictExcl = SpotifyManager.buildTitleFilterClause(track.displayTitle(), track.displayArtist(), true);
+					String relaxedExcl = SpotifyManager.buildTitleFilterClause(track.displayTitle(), track.displayArtist(), false);
+
+					List<SpotifyManager.SearchAttempt> fallbacks = List.of(
+							new SpotifyManager.SearchAttempt("ytsearch5:" + query + " Topic", SpotifyManager.buildMatchFilter(targetDur, 10, false, strictExcl)),
+							new SpotifyManager.SearchAttempt("ytsearch5:" + query + " Official Audio", SpotifyManager.buildMatchFilter(targetDur, 15, false, strictExcl)),
+							new SpotifyManager.SearchAttempt("ytsearch5:" + query, SpotifyManager.buildMatchFilter(targetDur, 25, false, relaxedExcl)),
+							new SpotifyManager.SearchAttempt("scsearch5:" + query, SpotifyManager.buildMatchFilter(targetDur, 12, true, strictExcl)),
+							new SpotifyManager.SearchAttempt("ytsearch3:" + query, SpotifyManager.buildMatchFilter(0, 0, false, relaxedExcl))
+					);
+					for (SpotifyManager.SearchAttempt attempt : fallbacks) {
+						downloaded = runYtDlpDownload(ytDlp, cacheDir, safeId, attempt.querySpec(), attempt.matchFilter(), false, null, errOut);
+						if (downloaded != null) {
+							break;
+						}
+					}
+				}
+
 				if (downloaded != null && Files.isRegularFile(downloaded) && Files.size(downloaded) > 1024L) {
 					Mp3TrackInfo parsed = AudioMetadataParsers.parse(downloaded);
 					return overrideYtMusicMetadata(parsed, track);
 				}
+				if (errOut[0] != null && !errOut[0].isBlank()) {
+					lastDiagError = errOut[0];
+				}
+			} else {
+				lastDiagError = "yt-dlp binary unavailable";
 			}
 		} catch (Exception e) {
 			Mp3PlayerMod.LOGGER.warn("Failed to resolve YouTube Music audio for {}", track.fullDisplayLabel(), e);
+			throw new RuntimeException("Could not resolve YouTube Music track " + track.fullDisplayLabel(), e);
 		}
+		Mp3PlayerMod.LOGGER.warn("Could not download YouTube Music track {} (id={}): {}", track.fullDisplayLabel(), track.id(), lastDiagError);
 		throw new RuntimeException("Could not resolve YouTube Music track " + track.fullDisplayLabel());
 	}
 
-	private Path runYtDlpDirectVideoDownload(Path ytDlp, Path cacheDir, String safeId, String videoUrl) {
+	private Path runYtDlpDownload(
+			Path ytDlp,
+			Path cacheDir,
+			String safeId,
+			String targetUrlOrSearch,
+			String matchFilter,
+			boolean useCookiesFile,
+			String cookieBrowser,
+			String[] errOut
+	) {
+		Path tempCookies = useCookiesFile ? createTempCookiesCopy() : null;
+		if (useCookiesFile && tempCookies == null) {
+			return null;
+		}
 		try {
+			cleanupPartialFiles(cacheDir, safeId);
 			String outTemplate = cacheDir.resolve("ytm_" + safeId + ".%(ext)s").toString();
+			Path ffmpeg = spotifyManager.findFfmpegDirectory();
+
 			List<String> cmd = new ArrayList<>();
 			cmd.add(ytDlp.toString());
-			cmd.add(videoUrl);
+			cmd.add(targetUrlOrSearch);
 			cmd.add("-f");
-			cmd.add("bestaudio[ext=m4a]/bestaudio[acodec=opus]/bestaudio");
+			cmd.add(SpotifyManager.audioFormatSelector(ffmpeg));
+			if (matchFilter != null && !matchFilter.isBlank()) {
+				cmd.add("--match-filter");
+				cmd.add(matchFilter);
+			}
+			if (targetUrlOrSearch.startsWith("ytsearch") || targetUrlOrSearch.startsWith("scsearch")) {
+				cmd.add("--max-downloads");
+				cmd.add("1");
+			}
 			cmd.add("-N");
 			cmd.add("8");
 			cmd.add("--no-playlist");
 			cmd.add("--no-warnings");
 
-			Path ffmpeg = spotifyManager.findFfmpegDirectory();
+			appendRuntimeAndCookieArgs(cmd, tempCookies, cookieBrowser);
 			if (ffmpeg != null) {
 				cmd.add("-x");
 				cmd.add("--audio-format");
@@ -1138,13 +1315,76 @@ public final class YtMusicManager {
 			ProcessBuilder pb = new ProcessBuilder(cmd);
 			pb.redirectErrorStream(true);
 			Process proc = pb.start();
+			String output;
 			try (InputStream in = proc.getInputStream()) {
-				in.readAllBytes();
+				output = new String(in.readAllBytes(), StandardCharsets.UTF_8);
 			}
 			proc.waitFor();
-			return findCachedFile(safeId);
+			Path result = findCachedFile(safeId);
+			if (result == null && errOut != null && output != null) {
+				for (String line : output.split("\\R")) {
+					if (line.contains("ERROR:")) {
+						errOut[0] = line.trim();
+					}
+				}
+			}
+			return result;
 		} catch (Exception e) {
+			if (errOut != null) {
+				errOut[0] = e.getMessage();
+			}
 			return null;
+		} finally {
+			deleteQuietly(tempCookies);
+		}
+	}
+
+	private void appendRuntimeAndCookieArgs(List<String> cmd, Path tempCookies, String cookieBrowser) {
+		String jsRuntime = spotifyManager.detectJsRuntimeSpec();
+		if (jsRuntime != null && !jsRuntime.isBlank()) {
+			cmd.add("--js-runtimes");
+			cmd.add(jsRuntime);
+		}
+		if (tempCookies != null) {
+			cmd.add("--cookies");
+			cmd.add(tempCookies.toString());
+		} else if (cookieBrowser != null && !cookieBrowser.isBlank()) {
+			cmd.add("--cookies-from-browser");
+			cmd.add(cookieBrowser);
+		}
+	}
+
+	private static String sanitizeTrackId(String rawId, String fallbackSeed) {
+		String safe = rawId != null ? rawId.replaceAll("[^a-zA-Z0-9_-]", "") : "";
+		if (safe.isEmpty() && fallbackSeed != null) {
+			safe = Integer.toHexString(fallbackSeed.hashCode());
+		}
+		return safe;
+	}
+
+	private static void deleteQuietly(Path path) {
+		if (path != null) {
+			try {
+				Files.deleteIfExists(path);
+			} catch (IOException ignored) {
+			}
+		}
+	}
+
+	private static void cleanupPartialFiles(Path cacheDir, String safeId) {
+		if (!Files.isDirectory(cacheDir)) {
+			return;
+		}
+		String prefix = "ytm_" + safeId + ".";
+		try (Stream<Path> files = Files.list(cacheDir)) {
+			files.filter(Files::isRegularFile)
+					.filter(p -> {
+						String name = p.getFileName().toString();
+						return name.startsWith(prefix)
+								&& (name.endsWith(".part") || name.endsWith(".ytdl") || name.endsWith(".webm") || name.endsWith(".temp"));
+					})
+					.forEach(YtMusicManager::deleteQuietly);
+		} catch (IOException ignored) {
 		}
 	}
 
@@ -1153,9 +1393,11 @@ public final class YtMusicManager {
 		if (trackId == null || trackId.isBlank() || !Files.isDirectory(cacheDir)) {
 			return null;
 		}
-		String safeId = trackId.replaceAll("[^a-zA-Z0-9_-]", "");
-		String[] exts = {".mp3", ".m4a", ".opus", ".ogg", ".wav", ".flac"};
-		for (String ext : exts) {
+		String safeId = sanitizeTrackId(trackId, null);
+		if (safeId.isEmpty()) {
+			return null;
+		}
+		for (String ext : SUPPORTED_CACHE_EXTENSIONS) {
 			Path candidate = cacheDir.resolve("ytm_" + safeId + ext);
 			try {
 				if (Files.isRegularFile(candidate) && Files.size(candidate) > 1024L) {
@@ -1449,7 +1691,7 @@ public final class YtMusicManager {
 	}
 
 	private static String escapeHtml(String s) {
-		if (s == null) {
+		if (s == null || s.isEmpty()) {
 			return "";
 		}
 		return s.replace("&", "&amp;")

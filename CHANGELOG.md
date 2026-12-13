@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.4.1] - 2026-12-13
+
+### Fixed
+- **YouTube Music Track Resolution & Download Pipeline (`YtMusicManager`, `SpotifyManager`)**:
+  - Fixed YouTube Music tracks failing to download when playlist video IDs were re-uploaded, age-gated, or replaced by distributor Topic updates: added a 3-stage resolution pipeline (direct 11-char video ID download, authenticated cookie retry, and studio-accurate `Topic` / `Official Audio` / `scsearch` duration-matched fallback).
+  - Prevented `yt-dlp` from overwriting or wiping auth tokens in `ytm_cookies.txt` on exit by running every cookie-authenticated `yt-dlp` invocation against an isolated temporary cookie copy (`createTempCookiesCopy`).
+  - Removed forced `youtubetab:skip=authcheck` on authenticated library/playlist discovery (`youtube.com/feed/playlists` and `Liked Music`) so Brand Account sessions no longer fail with `HTTP 401`.
+  - Auto-detected installed `deno` / `node` JavaScript runtimes (`--js-runtimes`) across system `PATH`, `ProgramFiles\nodejs`, `WinGet\Links`, and `.deno\bin` for `yt-dlp 2026.12+` signature extraction, and excluded unremuxed `.webm` containers when `ffmpeg` is not installed.
+- **Thread-Safe Configuration Access (`Mp3Config`)**:
+  - Synchronized playlist and speaker list accessors/mutators (`List.copyOf(...)`) and marked cross-thread configuration fields `volatile` to prevent `ConcurrentModificationException` during background playlist refreshes.
+
+### Changed
+- **Streaming Manager Code Cleanup (`YtMusicManager`, `SpotifyManager`)**:
+  - Consolidated duplicated `yt-dlp` CLI runtime/cookie argument builders, format selectors, search fallback cascades, and temporary file cleanup helpers.
+
+---
+
 ## [1.4.0] - 2026-12-13
 
 ### Added

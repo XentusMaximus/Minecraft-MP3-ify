@@ -23,7 +23,6 @@ public final class OggVorbisFormatDecoder implements AudioTrackDecoder {
 	private final Packet op = new Packet();
 
 	private final int sampleRate;
-	private final int srcChannels;
 	private final int outChannels;
 	private final float[][][] pcmHolder = new float[1][][];
 	private final int[] pcmIndex;
@@ -73,7 +72,6 @@ public final class OggVorbisFormatDecoder implements AudioTrackDecoder {
 			vb.init(vd);
 
 			this.sampleRate = vi.rate;
-			this.srcChannels = vi.channels;
 			this.outChannels = Math.min(2, vi.channels);
 			this.pcmIndex = new int[vi.channels];
 

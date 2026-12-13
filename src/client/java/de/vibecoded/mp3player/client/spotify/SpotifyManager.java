@@ -9,7 +9,6 @@ import com.sun.net.httpserver.HttpServer;
 import de.vibecoded.mp3player.Mp3PlayerMod;
 import de.vibecoded.mp3player.client.config.Mp3Config;
 import de.vibecoded.mp3player.client.library.Mp3LibraryManager;
-import de.vibecoded.mp3player.mp3.AudioFormatType;
 import de.vibecoded.mp3player.mp3.AudioMetadataParsers;
 import de.vibecoded.mp3player.mp3.Mp3TrackInfo;
 import java.io.IOException;

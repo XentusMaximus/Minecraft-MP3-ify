@@ -866,17 +866,6 @@ public final class YtMusicManager {
 		return noCookies;
 	}
 
-	private JsonObject executeYtDlpJsonDumpRequireCookies(Path ytDlp, String url) {
-		String cookieBrowser = config.ytMusicCookieBrowser();
-		if (cookieBrowser != null && !cookieBrowser.isBlank()) {
-			JsonObject withCookies = runYtDlpDumpCommand(ytDlp, url, cookieBrowser);
-			if (hasValidEntries(withCookies)) {
-				return withCookies;
-			}
-		}
-		return probeBrowsersForJsonDump(ytDlp, url, cookieBrowser);
-	}
-
 	private JsonObject probeBrowsersForJsonDump(Path ytDlp, String url, String alreadyTried) {
 		for (String candidate : CANDIDATE_BROWSERS) {
 			if (candidate.equalsIgnoreCase(alreadyTried)) {
